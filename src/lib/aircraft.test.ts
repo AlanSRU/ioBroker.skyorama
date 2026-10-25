@@ -47,6 +47,18 @@ describe('aircraft: feed data', () => {
         expect(a.emergency).to.equal('emergency');
     });
 
+    it('leaves out ground vehicles and fixed obstructions (emitter categories C1–C5)', () => {
+        const beacon = raw('424a71', 5, { category: 'C3', flight: 'ID424A71', r: 'TWR', t: 'TWR', alt_baro: 800 });
+        expect(toAircraft(beacon, HOME)).to.equal(null);
+        expect(toAircraft(raw('aaaaa1', 5, { category: 'C2', alt_baro: 'ground' }), HOME)).to.equal(null);
+        // Heathrow's beacons: no category, type TWR from the aircraft database
+        expect(
+            toAircraft(raw('42584c', 5, { flight: undefined, r: 'TWR', t: 'TWR', alt_baro: 'ground' }), HOME),
+        ).to.equal(null);
+        expect(toAircraft(raw('aaaaa2', 5, { category: 'A3' }), HOME)).to.not.equal(null);
+        expect(toAircraft(raw('aaaaa3', 5), HOME)).to.not.equal(null);
+    });
+
     it('gives "ground" as 0 ft and keeps unknown values null', () => {
         const a = toAircraft({ hex: 'abc123', lat: HOME.lat, lon: HOME.lon, alt_baro: 'ground' }, HOME)!;
         expect(a.alt).to.equal(0);

@@ -495,6 +495,7 @@ the log has the reason.
 -->
 ### **WORK IN PROGRESS**
 * (Alan Paris) `sendTo aircraft` takes an optional `lat`/`lon` to list aircraft around another place than home (e.g. an airport)
+* (Alan Paris) Ground vehicles and fixed obstructions (ADS-B emitter categories C1–C5, or type TWR, e.g. airport beacons) are no longer listed as aircraft
 
 ### 0.1.0 (2026-10-17)
 * (Alan Paris) Satellites (ISS and Tiangong passes, pass alerts, orbit set) and astronomy (darkness, moon, planets, tonight's sky)

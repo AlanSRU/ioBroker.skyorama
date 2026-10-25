@@ -129,12 +129,24 @@ export function centreOf(lat: unknown, lon: unknown): { lat: number; lon: number
     return la !== null && lo !== null && Math.abs(la) <= 90 && Math.abs(lo) <= 180 ? { lat: la, lon: lo } : undefined;
 }
 
-/** One readsb entry → Aircraft (without trail), or null without a position. Distance/bearing worked out here. */
+/**
+ * ADS-B emitter categories that are not aircraft: C1 surface emergency vehicle, C2 surface service vehicle,
+ * C3–C5 fixed or tethered obstructions (e.g. the beacons at Aberdeen). Heathrow's beacons send no category, but the
+ * aircraft database gives every such transmitter the type "TWR".
+ */
+const NOT_AIRCRAFT = new Set(['C1', 'C2', 'C3', 'C4', 'C5']);
+const notAircraft = (a: Raw): boolean =>
+    NOT_AIRCRAFT.has((str(a.category) ?? '').toUpperCase()) || (str(a.t) ?? '').toUpperCase() === 'TWR';
+
+/**
+ * One readsb entry → Aircraft (without trail), or null without a position or for a ground vehicle or obstruction.
+ * Distance/bearing worked out here.
+ */
 export function toAircraft(a: Raw, home: Location): Omit<Aircraft, 'trail'> | null {
     const hex = hexOf(a.hex);
     const lat = num(a.lat);
     const lon = num(a.lon);
-    if (!hex || lat === null || lon === null) {
+    if (!hex || lat === null || lon === null || notAircraft(a)) {
         return null;
     }
     return {
