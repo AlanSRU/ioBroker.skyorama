@@ -375,7 +375,7 @@ Front-ends and scripts can ask the adapter directly. Every message gets an answe
 | Command | Message | Answer |
 |---|---|---|
 | `tle` | none | `{ at, groups, sats: [[name, line1, line2], …] }`: the orbit set, for drawing satellites |
-| `aircraft` | `{ radiusNm }` (1–250, default 40) | `{ at, radiusNm, ac: [...] }`, nearest first: `hex`, `flight`, `reg`, `type`, `lat`, `lon`, `alt` (ft, 0 = on the ground), `gs` (kn), `track`, `dst` (nm), `dir` (bearing from home), `vr` (ft/min), `selAlt`, `squawk`, `emergency`, `stale`, `trail` (`[[lat, lon, alt], …]`, the last 15 minutes) |
+| `aircraft` | `{ radiusNm }` (1–250, default 40), optionally `lat`, `lon` for another centre than home (e.g. an airport; needs an area source URL with `{lat}`/`{lon}`) | `{ at, radiusNm, ac: [...] }`, nearest first: `hex`, `flight`, `reg`, `type`, `lat`, `lon`, `alt` (ft, 0 = on the ground), `gs` (kn), `track`, `dst` (nm), `dir` (bearing from home, or from the centre asked for), `vr` (ft/min), `selAlt`, `squawk`, `emergency`, `stale`, `trail` (`[[lat, lon, alt], …]`, the last 15 minutes) |
 | `follow` | `{ hex }` | `{ at, found, ac }`: where the aircraft is now, wherever it is: `lat`, `lon`, `altGeom` (GNSS height, ft), `altBaro`, `gs`, `track`, `heading`, `roll`, `vr`, `seenPos`, `flight`, `reg`, `type`, `squawk`, `emergency`. Keep asking every few seconds while you follow it |
 | `lookup` | `{ hex, flight, reg, lat, lon }` | `{ airline, route, photo }`: `route` is `{ from, to, fromName, toName, plausible, fromPos, toPos }` or null; `photo` is `{ src, link, by }` or null |
 | `sky` * | `{ at }` (optional, within a week) | The sky at that moment: sun, moon (with its phase), planets, the satellites above the horizon, and the visible passes |
@@ -493,6 +493,9 @@ the log has the reason.
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+* (Alan Paris) `sendTo aircraft` takes an optional `lat`/`lon` to list aircraft around another place than home (e.g. an airport)
+
 ### 0.1.0 (2026-10-17)
 * (Alan Paris) Satellites (ISS and Tiangong passes, pass alerts, orbit set) and astronomy (darkness, moon, planets, tonight's sky)
 * (Alan Paris) Aircraft: nearby aircraft, following one aircraft and aircraft details for front-ends, optional background states

@@ -77,6 +77,10 @@ const AREA_POLL_MS = 10_000;
 const DEMAND_MS = 60_000;
 /** an area answer this fresh is given to a new request without asking again */
 const AREA_FRESH_MS = 15_000;
+/** an area away from home has no polling loop: each request newer than this fetches it again */
+const REMOTE_FRESH_MS = 8_000;
+/** a centre closer to home than this is home */
+const HOME_SNAP_M = 1_000;
 const AREA_TIMEOUT_MS = 15_000;
 const FOLLOW_POLL_MS = 3_000;
 const FOLLOW_KEEP_MS = 10_000;
@@ -116,6 +120,13 @@ export function rawList(data: unknown): Raw[] {
 export function hasList(data: unknown): boolean {
     const d = data as { ac?: unknown; aircraft?: unknown } | null;
     return Array.isArray(d?.ac ?? d?.aircraft);
+}
+
+/** A `sendTo aircraft` centre from the message's lat/lon, or undefined (home) when either is missing or invalid. */
+export function centreOf(lat: unknown, lon: unknown): { lat: number; lon: number } | undefined {
+    const la = num(lat);
+    const lo = num(lon);
+    return la !== null && lo !== null && Math.abs(la) <= 90 && Math.abs(lo) <= 180 ? { lat: la, lon: lo } : undefined;
 }
 
 /** One readsb entry → Aircraft (without trail), or null without a position. Distance/bearing worked out here. */
@@ -297,6 +308,11 @@ export class AircraftModule {
     private fiQueue: Promise<void> = Promise.resolve();
     private lastFiAt = 0;
     private emergencyHexes = new Set<string>();
+    /** areas away from home (`sendTo aircraft { lat, lon }`), fetched on demand, forgotten after a minute unasked */
+    private readonly remote = new Map<
+        string,
+        { centre: Location; cache: AreaResult | null; inflight: Promise<void> | null; trails: Trails; asked: number }
+    >();
 
     public constructor(
         private readonly host: Host,
@@ -368,12 +384,25 @@ export class AircraftModule {
 
     // --- area -----------------------------------------------------------------------------------------------------
 
-    /** `sendTo aircraft { radiusNm }`: aircraft within the radius, nearest first. */
+    /**
+     * `sendTo aircraft { radiusNm, lat?, lon? }`: aircraft within the radius of home (or of another centre), nearest
+     * first.
+     *
+     * @param radiusNm - radius in nautical miles
+     * @param centre - another centre than home (e.g. an airport); distances and bearings are then from there
+     * @param centre.lat - its latitude
+     * @param centre.lon - its longitude
+     */
     public async aircraft(
         radiusNm: number,
+        centre?: { lat: number; lon: number },
     ): Promise<{ at: number; radiusNm: number; ac: Aircraft[] } | { error: string }> {
         if (!this.cfg.areaUrl) {
             return { error: 'No aircraft source configured' };
+        }
+        const home = this.host.home;
+        if (centre && metres(home.lat, home.lon, centre.lat, centre.lon) > HOME_SNAP_M) {
+            return this.remoteAircraft(radiusNm, centre);
         }
         const now = Date.now();
         this.demand.set(radiusNm, now);
@@ -393,6 +422,88 @@ export class AircraftModule {
         }
         const r = Math.min(radiusNm, c.radiusNm);
         return { at: c.at, radiusNm: r, ac: c.ac.filter(a => a.dst <= r) };
+    }
+
+    /** An area away from home: fetched when asked and not fresh, sharing the home area's backoff. */
+    private async remoteAircraft(
+        radiusNm: number,
+        centre: { lat: number; lon: number },
+    ): Promise<{ at: number; radiusNm: number; ac: Aircraft[] } | { error: string }> {
+        if (!/\{lat\}|\{lon\}/.test(this.cfg.areaUrl)) {
+            return { error: 'The aircraft source only covers home' };
+        }
+        const now = Date.now();
+        for (const [k, r] of this.remote) {
+            if (now - r.asked > DEMAND_MS) {
+                this.remote.delete(k);
+            }
+        }
+        const key = `${centre.lat.toFixed(3)},${centre.lon.toFixed(3)}`;
+        let r = this.remote.get(key);
+        if (!r) {
+            r = {
+                centre: { lat: centre.lat, lon: centre.lon, height: 0 },
+                cache: null,
+                inflight: null,
+                trails: new Trails(),
+                asked: now,
+            };
+            this.remote.set(key, r);
+        }
+        r.asked = now;
+        const area = r;
+        const fresh = (): boolean =>
+            !!area.cache && area.cache.radiusNm >= radiusNm && Date.now() - area.cache.at < REMOTE_FRESH_MS;
+        if (!fresh()) {
+            if (area.inflight) {
+                await area.inflight;
+            }
+            if (!fresh() && Date.now() >= this.retryAt) {
+                area.inflight ??= this.fetchRemote(area, radiusNm).finally(() => {
+                    area.inflight = null;
+                });
+                await area.inflight;
+            }
+        }
+        const c = area.cache;
+        if (!c) {
+            return { error: 'No aircraft data yet' };
+        }
+        const rr = Math.min(radiusNm, c.radiusNm);
+        return { at: c.at, radiusNm: rr, ac: c.ac.filter(a => a.dst <= rr) };
+    }
+
+    private async fetchRemote(
+        area: { centre: Location; cache: AreaResult | null; trails: Trails },
+        radiusNm: number,
+    ): Promise<void> {
+        const data = await this.fetchList(area.centre, radiusNm);
+        if (data === undefined) {
+            return;
+        }
+        const now = Date.now();
+        const raw = new Map<string, Raw>();
+        const list: Omit<Aircraft, 'trail'>[] = [];
+        for (const a of rawList(data)) {
+            const ac = toAircraft(a, area.centre);
+            if (ac && ac.dst <= radiusNm) {
+                raw.set(ac.hex, a);
+                list.push(ac);
+            }
+        }
+        area.cache = { at: now, radiusNm, ac: area.trails.update(list, now).sort((x, y) => x.dst - y.dst), raw };
+        await this.host.updateConnection();
+    }
+
+    /** The latest area data (home or elsewhere, under a minute old) for an aircraft. */
+    private seenRaw(hex: string, now: number): { at: number; raw: Raw } | null {
+        for (const c of [this.cache, ...[...this.remote.values()].map(r => r.cache)]) {
+            const raw = c && now - c.at < DEMAND_MS ? c.raw.get(hex) : undefined;
+            if (c && raw) {
+                return { at: c.at, raw };
+            }
+        }
+        return null;
     }
 
     private covers(radiusNm: number, now: number): boolean {
@@ -460,10 +571,34 @@ export class AircraftModule {
             return;
         }
         const home = this.host.home;
-        // a template gets home and radius; a receiver feed without placeholders is filtered here anyway
+        const data = await this.fetchList(home, radiusNm);
+        if (data === undefined) {
+            return;
+        }
+        const now = Date.now();
+        const raw = new Map<string, Raw>();
+        const list: Omit<Aircraft, 'trail'>[] = [];
+        for (const a of rawList(data)) {
+            const ac = toAircraft(a, home);
+            if (ac && ac.dst <= radiusNm) {
+                raw.set(ac.hex, a);
+                list.push(ac);
+            }
+        }
+        const ac = this.trails.update(list, now).sort((x, y) => x.dst - y.dst);
+        this.cache = { at: now, radiusNm, ac, raw };
+        await this.host.updateConnection();
+        if (this.cfg.background.enabled) {
+            await this.writeStates(ac.filter(a => a.dst <= this.cfg.background.radiusNm));
+        }
+    }
+
+    /** One area request around a centre; undefined after a failure (counted towards the shared backoff). */
+    private async fetchList(centre: Location, radiusNm: number): Promise<unknown> {
+        // a template gets the centre and radius; a receiver feed without placeholders is filtered by the caller
         const url = fillUrl(this.cfg.areaUrl, {
-            lat: home.lat.toFixed(4),
-            lon: home.lon.toFixed(4),
+            lat: centre.lat.toFixed(4),
+            lon: centre.lon.toFixed(4),
             radiusNm: Math.ceil(radiusNm),
             radiusKm: Math.ceil((radiusNm * NM) / 1000),
         });
@@ -484,30 +619,15 @@ export class AircraftModule {
             this.retryAt = Date.now() + backoffMs(this.areaFailures, err);
             this.area.fail(err);
             await this.host.updateConnection();
-            return;
+            return undefined;
         }
         if (this.host.stopped()) {
-            return;
+            return undefined;
         }
         this.areaFailures = 0;
         this.retryAt = 0;
         this.area.ok();
-        const now = Date.now();
-        const raw = new Map<string, Raw>();
-        const list: Omit<Aircraft, 'trail'>[] = [];
-        for (const a of rawList(data)) {
-            const ac = toAircraft(a, home);
-            if (ac && ac.dst <= radiusNm) {
-                raw.set(ac.hex, a);
-                list.push(ac);
-            }
-        }
-        const ac = this.trails.update(list, now).sort((x, y) => x.dst - y.dst);
-        this.cache = { at: now, radiusNm, ac, raw };
-        await this.host.updateConnection();
-        if (this.cfg.background.enabled) {
-            await this.writeStates(ac.filter(a => a.dst <= this.cfg.background.radiusNm));
-        }
+        return data;
     }
 
     private async writeStates(list: Aircraft[]): Promise<void> {
@@ -544,18 +664,18 @@ export class AircraftModule {
         const now = Date.now();
         if (!this.lookupHealth.length) {
             // no per-aircraft lookup configured: the latest area data is all there is (never a frozen first answer)
-            const seen = this.cache && now - this.cache.at < DEMAND_MS ? this.cache.raw.get(hex) : undefined;
-            const ac = seen ? toFollowed(seen) : null;
-            return ac && this.cache ? { at: this.cache.at, found: true, ac } : { at: now, found: false, ac: null };
+            const seen = this.seenRaw(hex, now);
+            const ac = seen ? toFollowed(seen.raw) : null;
+            return ac && seen ? { at: seen.at, found: true, ac } : { at: now, found: false, ac: null };
         }
         this.follows.set(hex, now);
         let c = this.followed.get(hex);
         if (!c) {
             // start at once from the last area search if the aircraft was in it; polling refines it
-            const seen = this.cache && now - this.cache.at < DEMAND_MS ? this.cache.raw.get(hex) : undefined;
-            const ac = seen ? toFollowed(seen) : null;
-            if (ac && this.cache) {
-                c = { at: this.cache.at, found: true, ac };
+            const seen = this.seenRaw(hex, now);
+            const ac = seen ? toFollowed(seen.raw) : null;
+            if (ac && seen) {
+                c = { at: seen.at, found: true, ac };
                 this.followed.set(hex, c);
             } else {
                 c = await this.followOnce(hex);

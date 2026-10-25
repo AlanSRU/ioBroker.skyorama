@@ -4,7 +4,7 @@
  */
 
 import * as utils from '@iobroker/adapter-core';
-import { AircraftModule, MAX_RADIUS_NM, hexOf } from './lib/aircraft';
+import { AircraftModule, MAX_RADIUS_NM, centreOf, hexOf } from './lib/aircraft';
 import { connect } from 'mqtt';
 import { AstronomyModule, tonight } from './lib/astronomy';
 import { SkyExtrasModule, nightTimeline } from './lib/skyevents';
@@ -509,7 +509,7 @@ class Skyorama extends utils.Adapter {
                 if (!this.aircraft) {
                     return { error: 'Aircraft module is off' };
                 }
-                return this.aircraft.aircraft(clamp(m.radiusNm, 1, MAX_RADIUS_NM, 40));
+                return this.aircraft.aircraft(clamp(m.radiusNm, 1, MAX_RADIUS_NM, 40), centreOf(m.lat, m.lon));
             case 'follow': {
                 const hex = hexOf(m.hex);
                 if (!this.aircraft) {

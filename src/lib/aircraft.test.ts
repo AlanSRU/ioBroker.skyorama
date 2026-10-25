@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import {
     AircraftModule,
     Trails,
+    centreOf,
     elevationOf,
     hexOf,
     rawList,
@@ -328,6 +329,77 @@ describe('aircraft: polling model', () => {
         await h.mod.aircraft(50);
         expect(h.writes.get('aircraft.count')).to.equal(1); // trimmed to the background radius
         expect(JSON.parse(String(h.writes.get('aircraft.list')))[0]).to.not.have.property('trail');
+        h.mod.stop();
+    });
+});
+
+describe('aircraft: other centres', () => {
+    /** a point `nm` nautical miles due north of a centre */
+    const LHR = { lat: 51.47, lon: -0.4543 };
+    const nearLhr = (hex: string, nm: number): Record<string, unknown> => ({
+        hex,
+        lat: LHR.lat + nm / 60,
+        lon: LHR.lon,
+        alt_baro: 3000,
+        flight: 'BAW1 ',
+    });
+
+    it('reads a centre from the message, or none (home) when it is missing or invalid', () => {
+        expect(centreOf(51.47, -0.45)).to.deep.equal({ lat: 51.47, lon: -0.45 });
+        expect(centreOf(undefined, -0.45)).to.equal(undefined);
+        expect(centreOf('51', -0.45)).to.equal(undefined);
+        expect(centreOf(95, 0)).to.equal(undefined);
+    });
+
+    it('fetches around the centre with distances from there, and keeps the home cache apart', async () => {
+        const h = harness();
+        h.respond(u =>
+            u.includes('/lat/51.4700/')
+                ? { ac: [nearLhr('bbbbb1', 3), nearLhr('bbbbb2', 30)] }
+                : { ac: [raw('aaaaa1', 5)] },
+        );
+        const home = (await h.mod.aircraft(10)) as { ac: Aircraft[] };
+        const lhr = (await h.mod.aircraft(10, LHR)) as { ac: Aircraft[] };
+        expect(home.ac.map(a => a.hex)).to.deep.equal(['aaaaa1']);
+        expect(lhr.ac.map(a => a.hex)).to.deep.equal(['bbbbb1']);
+        expect(lhr.ac[0].dst).to.be.closeTo(3, 0.05);
+        expect(h.urls[1]).to.contain('/lat/51.4700/lon/-0.4543/');
+        // fresh: asked again at once, no second fetch; home still answers from its own data
+        await h.mod.aircraft(10, LHR);
+        expect(h.urls).to.have.length(2);
+        expect(((await h.mod.aircraft(10)) as { ac: Aircraft[] }).ac.map(a => a.hex)).to.deep.equal(['aaaaa1']);
+        h.mod.stop();
+    });
+
+    it('treats a centre within a kilometre of home as home', async () => {
+        const h = harness();
+        h.respond(() => ({ ac: [raw('aaaaa1', 5)] }));
+        await h.mod.aircraft(10, { lat: HOME.lat + 0.001, lon: HOME.lon });
+        expect(h.urls[0]).to.contain(`/lat/${HOME.lat.toFixed(4)}/`);
+        h.mod.stop();
+    });
+
+    it('does not ask a failing source again for another centre during the backoff', async () => {
+        const h = harness();
+        h.respond(() => new HttpError(429));
+        expect(await h.mod.aircraft(10)).to.deep.equal({ error: 'No aircraft data yet' });
+        expect(await h.mod.aircraft(10, LHR)).to.deep.equal({ error: 'No aircraft data yet' });
+        expect(h.urls).to.have.length(1);
+        h.mod.stop();
+    });
+
+    it('says a receiver feed only covers home', async () => {
+        const h = harness({ areaUrl: 'http://192.0.2.1/data/aircraft.json' });
+        expect(await h.mod.aircraft(10, LHR)).to.deep.equal({ error: 'The aircraft source only covers home' });
+        h.mod.stop();
+    });
+
+    it('follows an aircraft seen around another centre', async () => {
+        const h = harness();
+        h.respond(u => (u.includes('/lat/51.4700/') ? { ac: [nearLhr('bbbbb1', 3)] } : { ac: [] }));
+        await h.mod.aircraft(10, LHR);
+        const f = await h.mod.follow('bbbbb1');
+        expect(f.found).to.equal(true);
         h.mod.stop();
     });
 });
