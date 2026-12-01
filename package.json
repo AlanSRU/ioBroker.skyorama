@@ -31,7 +31,7 @@
     "@iobroker/adapter-core": "^3.4.3",
     "astronomy-engine": "^2.1.19",
     "mqtt": "^5.16.1",
-    "satellite.js": "^7.1.0"
+    "satellite.js": "^7.2.0"
   },
   "devDependencies": {
     "@alcalzone/release-script": "^5.2.1",
