@@ -28,7 +28,7 @@
     "node": ">= 22.13"
   },
   "dependencies": {
-    "@iobroker/adapter-core": "^3.4.3",
+    "@iobroker/adapter-core": "^3.5.0",
     "astronomy-engine": "^2.1.19",
     "mqtt": "^5.16.1",
     "satellite.js": "^7.2.0"
